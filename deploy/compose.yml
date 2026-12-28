@@ -1,0 +1,55 @@
+name: steve
+
+services:
+  nats:
+    image: nats:2.10-alpine
+    command: ["-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    restart: unless-stopped
+
+  example-python:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["python", "-m", "services.example_python"]
+    environment:
+      SERVICE_NAME: example-python
+      NATS_URL: nats://nats:4222
+      BUS_SUBJECT_PREFIX: steve
+      LOG_LEVEL: INFO
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: "9101"
+      HEARTBEAT_INTERVAL_S: "5"
+      SHUTDOWN_TIMEOUT_S: "10"
+    ports:
+      - "9101:9101"
+    depends_on:
+      - nats
+    restart: unless-stopped
+
+  example-binary:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["python", "-m", "services.example_binary"]
+    environment:
+      SERVICE_NAME: example-binary
+      NATS_URL: nats://nats:4222
+      BUS_SUBJECT_PREFIX: steve
+      LOG_LEVEL: INFO
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: "9102"
+      HEARTBEAT_INTERVAL_S: "5"
+      SHUTDOWN_TIMEOUT_S: "10"
+      ADAPTER_COMMAND: '["python", "-m", "services.example_binary.emitter"]'
+      ADAPTER_EVENT_TYPE: vision.person_entered
+      ADAPTER_PROVENANCE: observed
+      ADAPTER_STOP_TIMEOUT_S: "2"
+      EMITTER_INTERVAL_S: "1"
+    ports:
+      - "9102:9102"
+    depends_on:
+      - nats
+    restart: unless-stopped

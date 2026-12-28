@@ -147,9 +147,7 @@ class TestDiffBreaking(unittest.TestCase):
         del c_props[name]
         c_model["required"] = [r for r in c_model.get("required", []) if r != name]
         problems = check_compat.diff(base, cur)
-        self.assertTrue(
-            any(f"field removed: {name}" in p for p in problems), problems
-        )
+        self.assertTrue(any(f"field removed: {name}" in p for p in problems), problems)
 
     def test_changed_field_type(self) -> None:
         base = _copy()
@@ -169,13 +167,9 @@ class TestDiffBreaking(unittest.TestCase):
         for doc in (base, cur):
             payload = _first_payload(doc)
             payload.setdefault("properties", {})["compat_opt"] = {"type": "string"}
-        _first_payload(cur)["required"] = _first_payload(cur).get("required", []) + [
-            "compat_opt"
-        ]
+        _first_payload(cur)["required"] = _first_payload(cur).get("required", []) + ["compat_opt"]
         problems = check_compat.diff(base, cur)
-        self.assertTrue(
-            any("field made required: compat_opt" in p for p in problems), problems
-        )
+        self.assertTrue(any("field made required: compat_opt" in p for p in problems), problems)
 
     def test_required_field_added(self) -> None:
         base = _copy()
@@ -185,9 +179,7 @@ class TestDiffBreaking(unittest.TestCase):
         payload.setdefault("properties", {})["new_req"] = {"type": "string"}
         payload["required"] = payload.get("required", []) + ["new_req"]
         problems = check_compat.diff(base, cur)
-        self.assertTrue(
-            any("required field added: new_req" in p for p in problems), problems
-        )
+        self.assertTrue(any("required field added: new_req" in p for p in problems), problems)
 
     def test_enum_narrowed(self) -> None:
         base = _copy()
@@ -230,9 +222,7 @@ class TestDiffEnvelope(unittest.TestCase):
             self.skipTest("envelope has no properties")
         name = next(iter(props))
         del props[name]
-        cur["envelope"]["required"] = [
-            r for r in cur["envelope"].get("required", []) if r != name
-        ]
+        cur["envelope"]["required"] = [r for r in cur["envelope"].get("required", []) if r != name]
         problems = check_compat.diff(base, cur)
         self.assertIn(f"envelope field removed: {name}", problems)
 
@@ -252,9 +242,7 @@ class TestDiffEnvelope(unittest.TestCase):
         base = _copy()
         cur = _copy()
         b_props = base["envelope"].get("properties", {})
-        optional = [
-            n for n in b_props if n not in base["envelope"].get("required", [])
-        ]
+        optional = [n for n in b_props if n not in base["envelope"].get("required", [])]
         if not optional:
             self.skipTest("envelope has no optional fields")
         name = optional[0]
@@ -295,9 +283,7 @@ class TestMainExitCodes(unittest.TestCase):
     def test_identical_passes(self) -> None:
         baseline = self._write("baseline.json", build_document())
         current = self._write("current.json", build_document())
-        rc = check_compat.main(
-            ["--baseline", str(baseline), "--current", str(current)]
-        )
+        rc = check_compat.main(["--baseline", str(baseline), "--current", str(current)])
         self.assertEqual(rc, check_compat.EXIT_COMPATIBLE)
         self.assertEqual(rc, 0)
 

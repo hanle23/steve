@@ -24,7 +24,8 @@ Validation happens here — at the service boundary — not inside models.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, TypeVar
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -78,8 +79,7 @@ class EventRegistry:
             key = (event_type, major)
             if key in self._by_key:
                 raise ValueError(
-                    f"{event_type} v{major} is already registered "
-                    f"({self._by_key[key][1].__name__})"
+                    f"{event_type} v{major} is already registered ({self._by_key[key][1].__name__})"
                 )
             self._by_key[key] = (version, cls)
             self._by_model[cls] = (event_type, version)
@@ -128,9 +128,7 @@ class EventRegistry:
 
     def versions_for(self, event_type: str) -> list[str]:
         return sorted(
-            version
-            for (et, _major), (version, _cls) in self._by_key.items()
-            if et == event_type
+            version for (et, _major), (version, _cls) in self._by_key.items() if et == event_type
         )
 
     def is_registered(self, model: type[BaseModel]) -> bool:
@@ -182,9 +180,7 @@ def encode(
     event_type = registry.event_type_for_model(model)
     version = registry.version_for_model(model)
     if event_type is None or version is None:
-        raise UnknownEventError(
-            f"{model.__name__} is not registered in this registry"
-        )
+        raise UnknownEventError(f"{model.__name__} is not registered in this registry")
 
     envelope = make_envelope(
         event_type,
@@ -198,9 +194,7 @@ def encode(
     return envelope.model_dump(mode="json")
 
 
-def decode(
-    registry: EventRegistry, raw: bytes | str
-) -> tuple[Envelope, BaseModel]:
+def decode(registry: EventRegistry, raw: bytes | str) -> tuple[Envelope, BaseModel]:
     """Parse, validate, and return ``(Envelope, payload_instance)``.
 
     Validation order: envelope shape → known type → major version →
@@ -234,14 +228,15 @@ def decode(
     event_type = envelope.type
     version = envelope.v
 
-    model = registry.lookup(event_type, version)  # raises UnknownEventError / UnsupportedVersionError
+    model = registry.lookup(
+        event_type, version
+    )  # raises UnknownEventError / UnsupportedVersionError
 
     try:
         instance = model.model_validate(envelope.payload)
     except ValidationError as e:
         raise PayloadValidationError(
-            f"payload for {event_type} v{version} failed validation: "
-            f"{e.error_count()} error(s)"
+            f"payload for {event_type} v{version} failed validation: {e.error_count()} error(s)"
         ) from e
 
     return envelope, instance

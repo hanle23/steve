@@ -52,11 +52,7 @@ EXIT_USAGE = 2
 def _strip_volatile(node: Any) -> Any:
     """Recursively remove volatile keys so diffs focus on structure."""
     if isinstance(node, dict):
-        return {
-            k: _strip_volatile(v)
-            for k, v in node.items()
-            if k not in _VOLATILE_KEYS
-        }
+        return {k: _strip_volatile(v) for k, v in node.items() if k not in _VOLATILE_KEYS}
     if isinstance(node, list):
         return [_strip_volatile(v) for v in node]
     return node
@@ -118,9 +114,7 @@ def _compare_envelope(baseline: dict, current: dict) -> list[str]:
         if name in c_enums:
             removed = values - c_enums[name]
             if removed:
-                problems.append(
-                    f"envelope enum narrowed: {name} lost {sorted(removed)}"
-                )
+                problems.append(f"envelope enum narrowed: {name} lost {sorted(removed)}")
     return problems
 
 
@@ -152,9 +146,7 @@ def _compare_models(label: str, b_model: dict, c_model: dict) -> list[str]:
         if name in c_enums:
             removed = values - c_enums[name]
             if removed:
-                problems.append(
-                    f"{label}: enum narrowed: {name} lost {sorted(removed)}"
-                )
+                problems.append(f"{label}: enum narrowed: {name} lost {sorted(removed)}")
 
     return problems
 

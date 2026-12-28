@@ -8,6 +8,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
+from shared.events import DEFAULT_REGISTRY, Envelope
 from shared.events.deadletter import (
     DeadLetter,
     FileDeadLetterQueue,
@@ -15,7 +16,6 @@ from shared.events.deadletter import (
     _safe_describe,
     receive_or_deadletter,
 )
-from shared.events import DEFAULT_REGISTRY, Envelope
 
 
 class TestDeadLetterRecord(unittest.TestCase):
@@ -95,9 +95,7 @@ class TestFileDeadLetterQueue(unittest.TestCase):
 
 class TestSafeDescribe(unittest.TestCase):
     def test_extracts_type_and_version_from_json(self) -> None:
-        text, etype, ver = _safe_describe(
-            b'{"type": "vision.person_entered", "v": "1.0.0"}'
-        )
+        text, etype, ver = _safe_describe(b'{"type": "vision.person_entered", "v": "1.0.0"}')
         self.assertEqual(etype, "vision.person_entered")
         self.assertEqual(ver, "1.0.0")
 
@@ -145,9 +143,7 @@ class TestReceiveOrDeadletter(unittest.TestCase):
         self.assertEqual(self.dlq.records, [])
 
     def test_accepts_bytes(self) -> None:
-        result = receive_or_deadletter(
-            DEFAULT_REGISTRY, self._wire().encode("utf-8"), self.dlq
-        )
+        result = receive_or_deadletter(DEFAULT_REGISTRY, self._wire().encode("utf-8"), self.dlq)
         self.assertIsNotNone(result)
         self.assertEqual(self.dlq.records, [])
 
@@ -162,9 +158,7 @@ class TestReceiveOrDeadletter(unittest.TestCase):
 
     def test_bad_envelope_deadletters_with_custom_error_type(self) -> None:
         # Missing required envelope fields (id, v, ts_ns).
-        result = receive_or_deadletter(
-            DEFAULT_REGISTRY, '{"type": "system.heartbeat"}', self.dlq
-        )
+        result = receive_or_deadletter(DEFAULT_REGISTRY, '{"type": "system.heartbeat"}', self.dlq)
         self.assertIsNone(result)
         rec = self.dlq.records[0]
         self.assertEqual(rec.error_type, "EnvelopeValidationError")

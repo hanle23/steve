@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ValidationError
 
 from shared.events import (
     DEFAULT_REGISTRY,
@@ -41,9 +41,7 @@ class TestEventRegistry(unittest.TestCase):
             zone: str
 
         for v in ("1.0.0", "1.2.3", "1.99.0"):
-            self.assertIs(
-                self.registry.lookup("vision.person_entered", v), Entered
-            )
+            self.assertIs(self.registry.lookup("vision.person_entered", v), Entered)
 
     def test_register_v2_via_decorator(self) -> None:
         @self.registry.register("vision.person_entered", "1.0.0")
@@ -54,16 +52,10 @@ class TestEventRegistry(unittest.TestCase):
         class EnteredV2(BaseModel):
             zone: str
 
-        self.assertIs(
-            self.registry.lookup("vision.person_entered", "1.0.0"), EnteredV1
-        )
-        self.assertIs(
-            self.registry.lookup("vision.person_entered", "2.0.0"), EnteredV2
-        )
+        self.assertIs(self.registry.lookup("vision.person_entered", "1.0.0"), EnteredV1)
+        self.assertIs(self.registry.lookup("vision.person_entered", "2.0.0"), EnteredV2)
         # The v1 registration is untouched.
-        self.assertEqual(
-            self.registry.versions_for("vision.person_entered"), ["1.0.0", "2.0.0"]
-        )
+        self.assertEqual(self.registry.versions_for("vision.person_entered"), ["1.0.0", "2.0.0"])
 
     def test_re_register_same_model_raises(self) -> None:
         @self.registry.register("vision.person_entered", "1.0.0")
@@ -134,9 +126,7 @@ class TestEventRegistry(unittest.TestCase):
         class Entered(BaseModel):
             zone: str
 
-        self.assertEqual(
-            self.registry.registered_version("vision.person_entered"), "1.4.2"
-        )
+        self.assertEqual(self.registry.registered_version("vision.person_entered"), "1.4.2")
         self.assertIsNone(self.registry.registered_version("vision.nope"))
 
     def test_reverse_lookups(self) -> None:
@@ -146,12 +136,8 @@ class TestEventRegistry(unittest.TestCase):
 
         self.assertTrue(self.registry.is_registered(Entered))
         self.assertFalse(self.registry.is_registered(SystemHeartbeat))
-        self.assertEqual(
-            self.registry.version_for_model(Entered), "1.0.0"
-        )
-        self.assertEqual(
-            self.registry.event_type_for_model(Entered), "vision.person_entered"
-        )
+        self.assertEqual(self.registry.version_for_model(Entered), "1.0.0")
+        self.assertEqual(self.registry.event_type_for_model(Entered), "vision.person_entered")
         self.assertIsNone(self.registry.version_for_model(SystemHeartbeat))
         self.assertIsNone(self.registry.event_type_for_model(SystemHeartbeat))
 
@@ -175,7 +161,9 @@ class TestEventRegistry(unittest.TestCase):
         )
         self.assertIn(("vision.person_entered", 1), self.registry)
         self.assertNotIn(("vision.nope", 1), self.registry)
-        self.assertEqual(self.registry.known_types(), {"vision.person_entered", "vision.person_left"})
+        self.assertEqual(
+            self.registry.known_types(), {"vision.person_entered", "vision.person_left"}
+        )
 
 
 class TestBuiltinRegistrations(unittest.TestCase):
@@ -186,12 +174,8 @@ class TestBuiltinRegistrations(unittest.TestCase):
             (SystemHeartbeat, "system.heartbeat"),
         ]:
             self.assertTrue(DEFAULT_REGISTRY.is_registered(model))
-            self.assertEqual(
-                DEFAULT_REGISTRY.event_type_for_model(model), event_type
-            )
-            self.assertEqual(
-                DEFAULT_REGISTRY.version_for_model(model), "1.0.0"
-            )
+            self.assertEqual(DEFAULT_REGISTRY.event_type_for_model(model), event_type)
+            self.assertEqual(DEFAULT_REGISTRY.version_for_model(model), "1.0.0")
 
 
 class TestEncode(unittest.TestCase):
