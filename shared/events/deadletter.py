@@ -44,7 +44,7 @@ class DeadLetter:
         )
 
     @classmethod
-    def from_json(cls, line: str) -> "DeadLetter":
+    def from_json(cls, line: str) -> DeadLetter:
         d = json.loads(line)
         return cls(**d)
 

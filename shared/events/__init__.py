@@ -6,12 +6,13 @@ here at service boundaries::
     from shared.events import DEFAULT_REGISTRY, Envelope, decode, encode
 """
 
+from shared.events import types as _types  # noqa: F401  (registers built-in payload types)
 from shared.events.envelope import (
     SCHEMA_VERSION,
     Envelope,
     Provenance,
-    make_envelope,
     major_of,
+    make_envelope,
     parse_semver,
 )
 from shared.events.errors import (
@@ -22,7 +23,6 @@ from shared.events.errors import (
     UnsupportedVersionError,
 )
 from shared.events.registry import DEFAULT_REGISTRY, EventRegistry, decode, encode
-from shared.events import types as _types  # noqa: F401  (registers built-in payload types)
 
 __all__ = [
     "SCHEMA_VERSION",
