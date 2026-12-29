@@ -55,9 +55,32 @@ class TestMonitoringAssets(unittest.TestCase):
             for target in panel["targets"]:
                 self.assertEqual(target["datasource"]["uid"], "${datasource}")
 
+    def test_grafana_dashboard_panel_layout_and_targets_are_valid(self) -> None:
+        dashboard = json.loads(
+            (MONITORING / "grafana" / "dashboards" / "steve-overview.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertIsInstance(dashboard["schemaVersion"], int)
+        self.assertGreater(dashboard["schemaVersion"], 0)
+        self.assertTrue(dashboard["title"])
+        panel_ids = [panel["id"] for panel in dashboard["panels"]]
+        self.assertEqual(len(panel_ids), len(set(panel_ids)))
+        for panel in dashboard["panels"]:
+            position = panel["gridPos"]
+            self.assertGreaterEqual(position["x"], 0, msg=panel["title"])
+            self.assertGreaterEqual(position["y"], 0, msg=panel["title"])
+            self.assertGreater(position["w"], 0, msg=panel["title"])
+            self.assertGreater(position["h"], 0, msg=panel["title"])
+            self.assertLessEqual(position["x"] + position["w"], 24, msg=panel["title"])
+            self.assertTrue(panel.get("targets"), msg=panel["title"])
+            for target in panel["targets"]:
+                self.assertTrue(target["expr"].strip(), msg=panel["title"])
+
     def test_prometheus_scrape_snippet_targets_services(self) -> None:
         snippet = (MONITORING / "prometheus-scrape.yml").read_text(encoding="utf-8")
         self.assertIn("job_name: steve-services", snippet)
+        self.assertIn("metrics_path: /metrics", snippet)
         self.assertIn("127.0.0.1:9101", snippet)
         self.assertIn("127.0.0.1:9102", snippet)
         self.assertIn("service: example-python", snippet)
@@ -81,6 +104,7 @@ class TestMonitoringAssets(unittest.TestCase):
             "exporters.yml",
             "/metrics.json",
             "/metrics/stream",
+            "METRICS_STANDALONE=false",
         ):
             self.assertIn(name, guide)
 

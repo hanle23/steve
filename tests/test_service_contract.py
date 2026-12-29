@@ -97,11 +97,31 @@ class TestServiceConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "0"})
         with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "-1"})
+        with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "steve"})
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "/steve/"})
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_STANDALONE": "maybe"})
+
+    def test_from_env_boolean_and_prefix_variants(self) -> None:
+        for raw in ("1", "true", "yes", "on", "TRUE"):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "standalone", "METRICS_STANDALONE": raw})
+            self.assertTrue(cfg.metrics_standalone, msg=raw)
+        for raw in ("0", "false", "no", "off", "FALSE"):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "standalone", "METRICS_STANDALONE": raw})
+            self.assertFalse(cfg.metrics_standalone, msg=raw)
+
+        cfg = ServiceConfig.from_env(
+            {"SERVICE_NAME": "prefixed", "METRICS_PATH_PREFIX": " /steve/v1 "}
+        )
+        self.assertEqual(cfg.metrics_path_prefix, "/steve/v1")
+        for raw in ("/", "   "):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "rooted", "METRICS_PATH_PREFIX": raw})
+            self.assertEqual(cfg.metrics_path_prefix, "")
+        direct = ServiceConfig(service_name="direct", metrics_path_prefix="/")
+        self.assertEqual(direct.metrics_path_prefix, "")
 
 
 class TestJsonLogging(unittest.TestCase):
@@ -207,6 +227,14 @@ class TestAdapterConfig(unittest.TestCase):
             self.assertEqual(len(dlq.records), 1)
             self.assertEqual(fake_bus.published, [])
 
+            await service._handle_line("   ")
+            self.assertEqual(len(dlq.records), 1)
+            await service._handle_line("[]")
+            self.assertEqual(len(dlq.records), 2)
+            self.assertEqual(dlq.records[1].error_type, "ValueError")
+            self.assertIn("JSON object", dlq.records[1].error)
+            self.assertEqual(fake_bus.published, [])
+
             valid = json.dumps(
                 {
                     "person_id": "p1",
@@ -226,7 +254,7 @@ class TestAdapterConfig(unittest.TestCase):
                     "event_type": "vision.person_entered",
                 },
             )
-            self.assertEqual(parse_count, 2.0)
+            self.assertEqual(parse_count, 3.0)
 
         asyncio.run(scenario())
 
