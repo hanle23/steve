@@ -43,6 +43,7 @@ class ServiceConfig(BaseModel):
     log_level: str = "INFO"
     metrics_host: str = "127.0.0.1"
     metrics_port: int = Field(default=9100, ge=1, le=65535)
+    live_metrics_interval_s: float = Field(default=1.0, gt=0)
     heartbeat_interval_s: float = Field(default=5.0, gt=0)
     shutdown_timeout_s: float = Field(default=10.0, gt=0)
     dlq_path: str | None = None
@@ -74,6 +75,7 @@ class ServiceConfig(BaseModel):
             raise ValueError("SERVICE_NAME environment variable is required")
 
         port = _parse_int(source, "METRICS_PORT")
+        live_metrics_interval = _parse_float(source, "LIVE_METRICS_INTERVAL_S")
         heartbeat = _parse_float(source, "HEARTBEAT_INTERVAL_S")
         shutdown = _parse_float(source, "SHUTDOWN_TIMEOUT_S")
         return cls(
@@ -83,6 +85,9 @@ class ServiceConfig(BaseModel):
             log_level=source.get("LOG_LEVEL") or "INFO",
             metrics_host=source.get("METRICS_HOST") or "127.0.0.1",
             metrics_port=9100 if port is None else port,
+            live_metrics_interval_s=(
+                1.0 if live_metrics_interval is None else live_metrics_interval
+            ),
             heartbeat_interval_s=5.0 if heartbeat is None else heartbeat,
             shutdown_timeout_s=10.0 if shutdown is None else shutdown,
             dlq_path=source.get("DLQ_PATH") or None,

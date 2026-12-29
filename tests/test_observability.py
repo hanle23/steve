@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import socket
 import time
 import unittest
+import urllib.request
 from typing import Any
 
 from pydantic import BaseModel
@@ -14,7 +17,13 @@ from shared.events import DEFAULT_REGISTRY, Envelope
 from shared.events.types.system import SystemHeartbeat
 from shared.events.types.vision import PersonEntered
 from shared.observability import StageTimer
-from shared.service import ServiceConfig, ServiceMetrics, ServiceRuntime
+from shared.service import MetricsServer, ServiceConfig, ServiceMetrics, ServiceRuntime
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 class _RecordingMetrics:
@@ -222,6 +231,96 @@ class TestRuntimeInstrumentation(unittest.TestCase):
             self.assertEqual(e2e_count, 1.0)
 
         asyncio.run(scenario())
+
+
+class TestLiveMetricsExport(unittest.TestCase):
+    def test_snapshot_exposes_stack_neutral_metric_samples(self) -> None:
+        metrics = ServiceMetrics("snapshot-test")
+        metrics.mark_started()
+        metrics.record_stage_latency("handler", "vision.person_entered", 0.125)
+        metrics.record_e2e_latency("vision.person_entered", 0.25)
+
+        snapshot = metrics.snapshot()
+        self.assertEqual(snapshot["schema_version"], 1)
+        self.assertEqual(snapshot["service"], "snapshot-test")
+        self.assertTrue(snapshot["timestamp"].endswith("Z"))
+        self.assertIsInstance(snapshot["timestamp_ns"], int)
+        json.dumps(snapshot, allow_nan=False)
+
+        families = snapshot["metrics"]
+        self.assertEqual(families["steve_service_up"]["type"], "gauge")
+        self.assertEqual(
+            families["steve_service_up"]["samples"],
+            [{"labels": {"service": "snapshot-test"}, "value": 1.0}],
+        )
+
+        stage = families["steve_stage_latency_seconds"]
+        self.assertEqual(stage["type"], "histogram")
+        sample = next(item for item in stage["samples"] if item["labels"].get("stage") == "handler")
+        self.assertEqual(
+            sample["labels"],
+            {
+                "service": "snapshot-test",
+                "stage": "handler",
+                "event_type": "vision.person_entered",
+            },
+        )
+        self.assertEqual(sample["count"], 1.0)
+        self.assertAlmostEqual(sample["sum"], 0.125)
+        self.assertEqual(sample["buckets"][-1], {"le": "+Inf", "count": 1.0})
+
+        e2e = families["steve_event_e2e_latency_seconds"]
+        self.assertEqual(e2e["samples"][0]["count"], 1.0)
+        self.assertAlmostEqual(e2e["samples"][0]["sum"], 0.25)
+
+    def test_metrics_server_exposes_json_and_sse_live_snapshots(self) -> None:
+        metrics = ServiceMetrics("live-test")
+        metrics.mark_started()
+        metrics.record_stage_latency("handler", "vision.person_entered", 0.125)
+        port = _free_port()
+        server = MetricsServer(
+            "127.0.0.1",
+            port,
+            metrics.registry,
+            snapshot_provider=metrics.snapshot,
+            stream_interval_s=0.05,
+        )
+        server.start()
+        try:
+            base_url = f"http://127.0.0.1:{port}"
+            with urllib.request.urlopen(f"{base_url}/metrics.json", timeout=2.0) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("application/json", response.headers["Content-Type"])
+                snapshot = json.loads(response.read())
+            self.assertEqual(snapshot["service"], "live-test")
+            self.assertIn("steve_stage_latency_seconds", snapshot["metrics"])
+
+            with urllib.request.urlopen(f"{base_url}/metrics/stream", timeout=2.0) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("text/event-stream", response.headers["Content-Type"])
+                event = ""
+                data: dict[str, Any] | None = None
+                for _ in range(10):
+                    raw = response.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8").rstrip("\r\n")
+                    if line.startswith("event:"):
+                        event = line.partition(":")[2].strip()
+                    elif line.startswith("data:"):
+                        data = json.loads(line.partition(":")[2].strip())
+                        break
+                self.assertEqual(event, "metrics")
+                self.assertIsNotNone(data)
+                assert data is not None
+                self.assertEqual(data["service"], "live-test")
+                self.assertIn("steve_stage_latency_seconds", data["metrics"])
+
+            with urllib.request.urlopen(f"{base_url}/metrics", timeout=2.0) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("steve_stage_latency_seconds", response.read().decode())
+        finally:
+            server.stop()
 
 
 if __name__ == "__main__":

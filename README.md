@@ -54,40 +54,44 @@ The example Python service exposes metrics on port `9101`; the wrapped-binary
 example exposes metrics on port `9102`. The raw NATS server is available on
 `localhost:4222`.
 
-## Latency and monitoring
+## Latency and live metrics
 
 Every service records monotonic stage durations and emits them both as
 structured JSON logs (`stage`, `stage_started_at_ns`, `duration_ms`,
-`event_type`, plus `event_id`/`correlation_id` when available) and as
-Prometheus histograms on `/metrics`:
+`event_type`, plus `event_id`/`correlation_id` when available) and as live
+metrics on `METRICS_HOST:METRICS_PORT`:
+
+- `GET /metrics` — Prometheus exposition format.
+- `GET /metrics.json` — stack-neutral JSON snapshot of every metric family,
+  sample, label set, histogram bucket, and summary quantile.
+- `GET /metrics/stream` — Server-Sent Events stream emitting the same JSON
+  snapshot immediately and then every `LIVE_METRICS_INTERVAL_S` (default `1`).
+
+Latency metric families:
 
 - `steve_stage_latency_seconds{service,stage,event_type}` — per-stage latency
 - `steve_event_e2e_latency_seconds{service,event_type}` — latency from the
   event envelope timestamp to consumer handler entry
 
-Steve does not bundle Prometheus or Grafana; it exposes metrics for your
-existing monitoring stack:
-
-- Add the job in [`deploy/monitoring/prometheus-scrape.yml`](deploy/monitoring/prometheus-scrape.yml)
-  to your existing Prometheus `scrape_configs` (replace `127.0.0.1` with the
-  address Prometheus can reach for the Steve host).
-- Import [`deploy/monitoring/grafana/dashboards/steve-overview.json`](deploy/monitoring/grafana/dashboards/steve-overview.json)
-  into Grafana and select your Prometheus datasource.
-- The dashboard's resource panels use `node_exporter` and `nvidia_gpu_exporter`
-  metrics. If your existing stack does not already scrape them, start only the
-  optional exporters with `docker compose -f deploy/monitoring/exporters.yml up -d`
-  (add `--profile gpu` on an NVIDIA host) and add their ports to Prometheus as
-  shown in the scrape snippet.
-
-See [`deploy/monitoring/README.md`](deploy/monitoring/README.md) for the full
-import steps and multi-node notes. The example binary emits a
-`vision.person_entered` test event every second; inspect its timings locally
-with:
+Because the JSON and SSE endpoints are independent of Prometheus/Grafana, any
+monitoring stack or custom dashboard can poll or subscribe to them. Inspect a
+test event with:
 
 ```bash
+curl -s http://localhost:9101/metrics.json | python3 -m json.tool
+curl -N http://localhost:9101/metrics/stream
 curl -s http://localhost:9101/metrics | grep -E 'steve_(stage|event_e2e)_latency'
 docker compose -f deploy/compose.yml logs example-python | grep '"stage"'
 ```
+
+If you use Prometheus/Grafana, optional assets live under
+[`deploy/monitoring/`](deploy/monitoring/README.md): add the scrape job from
+[`prometheus-scrape.yml`](deploy/monitoring/prometheus-scrape.yml) to your
+Prometheus `scrape_configs`, import
+[`grafana/dashboards/steve-overview.json`](deploy/monitoring/grafana/dashboards/steve-overview.json),
+and optionally start `node_exporter` / `nvidia_gpu_exporter` with
+`docker compose -f deploy/monitoring/exporters.yml up -d` (`--profile gpu` on
+an NVIDIA host).
 
 Stage durations use each process's monotonic clock. Cross-node end-to-end
 timestamps compare wall clocks, so keep machines synchronized with `chrony`

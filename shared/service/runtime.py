@@ -53,7 +53,11 @@ class ServiceRuntime:
         self.metrics = metrics or ServiceMetrics(config.service_name)
         self.timing = StageTimer(config.service_name, self.metrics, self.logger)
         self.metrics_server = MetricsServer(
-            config.metrics_host, config.metrics_port, self.metrics.registry
+            config.metrics_host,
+            config.metrics_port,
+            self.metrics.registry,
+            snapshot_provider=self.metrics.snapshot,
+            stream_interval_s=config.live_metrics_interval_s,
         )
         self.bus: Bus = bus or NatsBus(
             config.nats_url,

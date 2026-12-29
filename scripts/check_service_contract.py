@@ -6,7 +6,7 @@ NATS bus, and verifies the externally visible parts of the contract:
 
 - heartbeat arrives and validates against the event schema
 - every published event validates against the schema
-- metrics endpoint is exposed
+- Prometheus and stack-neutral live metrics endpoints are exposed
 - malformed input does not crash the service
 - stdout logs are structured JSON lines
 - SIGTERM causes a clean exit within the shutdown timeout
@@ -56,6 +56,77 @@ def _fetch_metrics(port: int) -> tuple[int, str]:
             return response.status, response.read().decode("utf-8", errors="replace")
     except urllib.error.URLError as exc:
         raise ContractFailure(f"metrics endpoint {url} is unreachable: {exc}") from exc
+
+
+def _fetch_json_snapshot(port: int) -> dict[str, Any]:
+    url = f"http://127.0.0.1:{port}/metrics.json"
+    try:
+        with urllib.request.urlopen(url, timeout=2.0) as response:
+            if response.status != 200:
+                raise ContractFailure(f"{url} returned HTTP {response.status}")
+            content_type = response.headers.get("Content-Type", "")
+            if "application/json" not in content_type:
+                raise ContractFailure(f"{url} returned unexpected Content-Type {content_type!r}")
+            body = response.read().decode("utf-8", errors="replace")
+    except urllib.error.URLError as exc:
+        raise ContractFailure(f"live metrics endpoint {url} is unreachable: {exc}") from exc
+    try:
+        snapshot = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ContractFailure(f"{url} did not return valid JSON: {exc}") from exc
+    if not isinstance(snapshot, dict):
+        raise ContractFailure(f"{url} did not return a JSON object")
+    return snapshot
+
+
+def _fetch_sse_snapshot(port: int) -> dict[str, Any]:
+    url = f"http://127.0.0.1:{port}/metrics/stream"
+    try:
+        with urllib.request.urlopen(url, timeout=3.0) as response:
+            if response.status != 200:
+                raise ContractFailure(f"{url} returned HTTP {response.status}")
+            content_type = response.headers.get("Content-Type", "")
+            if "text/event-stream" not in content_type:
+                raise ContractFailure(f"{url} returned unexpected Content-Type {content_type!r}")
+            event = ""
+            data_line = ""
+            for _ in range(20):
+                raw = response.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line.startswith("event:"):
+                    event = line.partition(":")[2].strip()
+                elif line.startswith("data:"):
+                    data_line = line.partition(":")[2].strip()
+                    break
+    except urllib.error.URLError as exc:
+        raise ContractFailure(f"live metrics stream {url} is unreachable: {exc}") from exc
+    if event != "metrics" or not data_line:
+        raise ContractFailure(f"{url} did not emit a metrics SSE event")
+    try:
+        snapshot = json.loads(data_line)
+    except json.JSONDecodeError as exc:
+        raise ContractFailure(f"{url} emitted invalid JSON: {exc}") from exc
+    if not isinstance(snapshot, dict):
+        raise ContractFailure(f"{url} emitted a non-object JSON payload")
+    return snapshot
+
+
+def _validate_snapshot(snapshot: dict[str, Any], service_name: str, source: str) -> None:
+    if snapshot.get("schema_version") != 1:
+        raise ContractFailure(
+            f"{source} has unexpected schema_version: {snapshot.get('schema_version')!r}"
+        )
+    if snapshot.get("service") != service_name:
+        raise ContractFailure(f"{source} has wrong service: {snapshot.get('service')!r}")
+    metrics = snapshot.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ContractFailure(f"{source} is missing the metrics object")
+    for family in ("steve_service_up", "steve_stage_latency_seconds"):
+        entry = metrics.get(family)
+        if not isinstance(entry, dict) or not entry.get("samples"):
+            raise ContractFailure(f"{source} is missing samples for {family}")
 
 
 async def _read_stream(stream: asyncio.StreamReader, lines: list[str]) -> None:
@@ -211,7 +282,11 @@ async def run_conformance(args: argparse.Namespace) -> None:
         ):
             if metric_name not in metrics_body:
                 raise ContractFailure(f"/metrics response is missing {metric_name!r}")
-        print(f"PASS metrics exposed on port {metrics_port}")
+        snapshot = await asyncio.to_thread(_fetch_json_snapshot, metrics_port)
+        _validate_snapshot(snapshot, service_name, "/metrics.json")
+        stream_snapshot = await asyncio.to_thread(_fetch_sse_snapshot, metrics_port)
+        _validate_snapshot(stream_snapshot, service_name, "/metrics/stream")
+        print(f"PASS metrics and live export exposed on port {metrics_port}")
 
         # 4. Malformed input must not crash the service or stop heartbeats.
         if probe_subject:

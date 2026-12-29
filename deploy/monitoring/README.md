@@ -1,9 +1,29 @@
-# Connecting Steve to an existing Prometheus/Grafana stack
+# Connecting Steve metrics to a monitoring stack
 
-Steve does not bundle Prometheus or Grafana. The services expose Prometheus
-metrics on their `METRICS_PORT` (the example compose services publish them on
-host ports `9101` and `9102`), and this directory contains the pieces to add
-them to an existing monitoring stack.
+Steve does not bundle Prometheus or Grafana. Each service exposes live metrics
+on its `METRICS_PORT` (the example compose services publish them on host ports
+`9101` and `9102`) and is not tied to a particular monitoring stack.
+
+## Stack-neutral live metrics
+
+Every service exposes the same metrics through:
+
+- `GET /metrics.json` — JSON snapshot suitable for any polling collector or
+  dashboard (`schema_version: 1`, `service`, `timestamp`, `timestamp_ns`, and
+  `metrics` keyed by family with `type`, `help`, and `samples`).
+- `GET /metrics/stream` — Server-Sent Events stream (`event: metrics`, JSON
+  snapshot in `data:`) emitted immediately and then every
+  `LIVE_METRICS_INTERVAL_S` seconds (default `1`).
+- `GET /metrics` — Prometheus exposition format, for the optional steps below.
+
+```bash
+curl -s http://localhost:9101/metrics.json | python3 -m json.tool
+curl -N http://localhost:9101/metrics/stream
+```
+
+Any HTTP client, Telegraf/Vector-style collector, or custom dashboard can
+consume `/metrics.json` or `/metrics/stream`; the rest of this guide is only
+needed if your stack is Prometheus/Grafana.
 
 ## 1. Add the scrape job to your Prometheus config
 
@@ -59,6 +79,8 @@ The example binary emits `vision.person_entered` every second and
 
 ```bash
 curl -s http://localhost:9101/metrics | grep -E 'steve_(stage|event_e2e)_latency'
+curl -s http://localhost:9101/metrics.json | python3 -m json.tool
+curl -N http://localhost:9101/metrics/stream
 docker compose -f deploy/compose.yml logs example-python | grep '"stage"'
 ```
 

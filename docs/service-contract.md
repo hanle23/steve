@@ -38,6 +38,7 @@ Configuration comes only from environment variables:
 | `LOG_LEVEL` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` | `INFO` |
 | `METRICS_HOST` | Metrics bind address | `127.0.0.1` |
 | `METRICS_PORT` | Metrics HTTP port | `9100` |
+| `LIVE_METRICS_INTERVAL_S` | Live metrics SSE snapshot period | `1` |
 | `HEARTBEAT_INTERVAL_S` | Heartbeat period | `5` |
 | `SHUTDOWN_TIMEOUT_S` | Graceful shutdown budget | `10` |
 | `DLQ_PATH` | Optional JSONL dead-letter file | in memory |
@@ -60,11 +61,34 @@ Logs are structured JSON lines on stdout. Each line includes at least
 
 ## Metrics
 
-Each service exposes Prometheus metrics at `GET /metrics` on
-`METRICS_HOST:METRICS_PORT` (and `GET /healthz` for liveness). Standard
-metrics include `steve_service_up`, `steve_service_start_time_seconds`,
-`steve_service_heartbeats_total`, `steve_service_events_published_total`,
-`steve_service_events_received_total`, `steve_service_events_invalid_total`,
+Each service exposes live metrics over HTTP on `METRICS_HOST:METRICS_PORT`
+in both Prometheus and stack-neutral formats:
+
+- `GET /metrics` — Prometheus exposition format.
+- `GET /metrics.json` — JSON snapshot of current metrics. Top-level fields are
+  `schema_version` (`1`), `service`, `timestamp`, `timestamp_ns`, and
+  `metrics`. `metrics` maps each metric family name to
+  `{type, help, samples}`. Gauge and counter samples are
+  `{labels, value}`; histogram samples are
+  `{labels, count, sum, buckets: [{le, count}]}` where the final bucket uses
+  `le: "+Inf"`; summary samples are
+  `{labels, count, sum, quantiles: [{quantile, value}]}`.
+- `GET /metrics/stream` — Server-Sent Events stream. Each event is
+  `event: metrics` with the same JSON snapshot in its `data:` line. The
+  current snapshot is sent immediately and then every
+  `LIVE_METRICS_INTERVAL_S` seconds.
+- `GET /healthz` — liveness check (`ok`).
+
+Any monitoring stack or dashboard can poll `/metrics.json` or subscribe to
+`/metrics/stream` without depending on Prometheus or Grafana. The optional
+Prometheus/Grafana configuration remains available under
+`deploy/monitoring/`.
+
+Standard metrics include `steve_service_up`,
+`steve_service_start_time_seconds`, `steve_service_heartbeats_total`,
+`steve_service_events_published_total`,
+`steve_service_events_received_total`,
+`steve_service_events_invalid_total`,
 `steve_service_child_restarts_total`, `steve_stage_latency_seconds`, and
 `steve_event_e2e_latency_seconds`.
 
@@ -88,9 +112,10 @@ also carry `event_id` and `correlation_id`, and failures include
 Durations use `time.monotonic_ns()` inside each process, so they are not
 affected by wall-clock adjustments. End-to-end and cross-service comparisons
 use wall-clock timestamps; synchronize clocks across nodes (for example with
-`chrony`) before comparing timestamps from different machines. Importable
-Prometheus scrape configuration and Grafana dashboard assets live under
-`deploy/monitoring/` for connecting services to an existing monitoring stack.
+`chrony`) before comparing timestamps from different machines. Services
+export the same latency metrics through `/metrics`, `/metrics.json`, and
+`/metrics/stream`; optional Prometheus scrape and Grafana dashboard assets
+live under `deploy/monitoring/`.
 
 ## Shutdown
 

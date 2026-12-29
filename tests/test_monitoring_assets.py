@@ -79,6 +79,8 @@ class TestMonitoringAssets(unittest.TestCase):
             "prometheus-scrape.yml",
             "steve-overview.json",
             "exporters.yml",
+            "/metrics.json",
+            "/metrics/stream",
         ):
             self.assertIn(name, guide)
 

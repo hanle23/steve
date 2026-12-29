@@ -61,12 +61,14 @@ class TestServiceConfig(unittest.TestCase):
             {
                 "SERVICE_NAME": "example-python",
                 "METRICS_PORT": "9200",
+                "LIVE_METRICS_INTERVAL_S": "0.25",
                 "HEARTBEAT_INTERVAL_S": "0.5",
                 "LOG_LEVEL": "debug",
             }
         )
         self.assertEqual(cfg.service_name, "example-python")
         self.assertEqual(cfg.metrics_port, 9200)
+        self.assertEqual(cfg.live_metrics_interval_s, 0.25)
         self.assertEqual(cfg.heartbeat_interval_s, 0.5)
         self.assertEqual(cfg.log_level, "DEBUG")
         self.assertEqual(cfg.subject_prefix, "steve")
@@ -82,6 +84,10 @@ class TestServiceConfig(unittest.TestCase):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "LOG_LEVEL": "LOUD"})
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PORT": "not-an-int"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "not-a-float"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "0"})
 
 
 class TestJsonLogging(unittest.TestCase):

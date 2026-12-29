@@ -1,11 +1,15 @@
-"""Standard Prometheus metrics and a small HTTP metrics endpoint."""
+"""Standard metrics, Prometheus exposition, and stack-neutral live exports."""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
+from collections.abc import Callable
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -31,10 +35,122 @@ _LATENCY_BUCKETS = (
     10.0,
     30.0,
 )
+_SNAPSHOT_SCHEMA_VERSION = 1
+
+
+def _serialize_labels(labels: Any) -> dict[str, str]:
+    return {str(key): str(value) for key, value in labels.items()}
+
+
+def _iso_timestamp(timestamp_ns: int) -> str:
+    return (
+        datetime.fromtimestamp(timestamp_ns / 1_000_000_000, tz=UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _serialize_metric_family(family: Any) -> dict[str, Any] | None:
+    samples = list(family.samples)
+    if not samples:
+        return None
+
+    entry: dict[str, Any] = {
+        "type": family.type,
+        "help": family.documentation,
+        "samples": [],
+    }
+    if family.type == "histogram":
+        groups: dict[tuple[tuple[str, str], ...], dict[str, Any]] = {}
+        for sample in samples:
+            labels = _serialize_labels(sample.labels)
+            le = labels.pop("le", None)
+            key = tuple(sorted(labels.items()))
+            item = groups.setdefault(
+                key,
+                {"labels": labels, "count": 0.0, "sum": 0.0, "buckets": []},
+            )
+            if le is not None:
+                if le in {"+Inf", "Inf", "inf"}:
+                    bucket_le: float | str = "+Inf"
+                else:
+                    try:
+                        bucket_le = float(le)
+                    except ValueError:
+                        bucket_le = le
+                item["buckets"].append({"le": bucket_le, "count": float(sample.value)})
+            elif sample.name.endswith("_count"):
+                item["count"] = float(sample.value)
+            elif sample.name.endswith("_sum"):
+                item["sum"] = float(sample.value)
+        ordered_groups = []
+        for key in sorted(groups):
+            item = groups[key]
+            item["buckets"].sort(
+                key=lambda bucket: (
+                    isinstance(bucket["le"], str),
+                    0.0 if isinstance(bucket["le"], str) else float(bucket["le"]),
+                )
+            )
+            ordered_groups.append(item)
+        entry["samples"] = ordered_groups
+    elif family.type == "summary":
+        summary_groups: dict[tuple[tuple[str, str], ...], dict[str, Any]] = {}
+        for sample in samples:
+            labels = _serialize_labels(sample.labels)
+            quantile = labels.pop("quantile", None)
+            key = tuple(sorted(labels.items()))
+            item = summary_groups.setdefault(
+                key,
+                {"labels": labels, "count": 0.0, "sum": 0.0, "quantiles": []},
+            )
+            if quantile is not None:
+                item["quantiles"].append(
+                    {"quantile": float(quantile), "value": float(sample.value)}
+                )
+            elif sample.name.endswith("_count"):
+                item["count"] = float(sample.value)
+            elif sample.name.endswith("_sum"):
+                item["sum"] = float(sample.value)
+        ordered_summaries = []
+        for key in sorted(summary_groups):
+            item = summary_groups[key]
+            item["quantiles"].sort(key=lambda quantile: quantile["quantile"])
+            ordered_summaries.append(item)
+        entry["samples"] = ordered_summaries
+    else:
+        entry["samples"] = sorted(
+            (
+                {
+                    "labels": _serialize_labels(sample.labels),
+                    "value": float(sample.value),
+                }
+                for sample in samples
+            ),
+            key=lambda sample: tuple(sorted(sample["labels"].items())),
+        )
+    return entry
+
+
+def build_snapshot(registry: CollectorRegistry, service_name: str | None = None) -> dict[str, Any]:
+    """Build a stack-neutral JSON snapshot of all metrics in a registry."""
+    timestamp_ns = time.time_ns()
+    metrics: dict[str, dict[str, Any]] = {}
+    for family in registry.collect():
+        entry = _serialize_metric_family(family)
+        if entry is not None:
+            metrics[family.name] = entry
+    return {
+        "schema_version": _SNAPSHOT_SCHEMA_VERSION,
+        "service": service_name,
+        "timestamp": _iso_timestamp(timestamp_ns),
+        "timestamp_ns": timestamp_ns,
+        "metrics": metrics,
+    }
 
 
 class ServiceMetrics:
-    """Per-service Prometheus metrics registry."""
+    """Per-service metrics registry with Prometheus and JSON export."""
 
     def __init__(self, service_name: str) -> None:
         self.service_name = service_name
@@ -128,41 +244,92 @@ class ServiceMetrics:
             max(0.0, seconds)
         )
 
+    def snapshot(self) -> dict[str, Any]:
+        """Return a JSON-serializable snapshot of current metrics."""
+        return build_snapshot(self.registry, self.service_name)
+
 
 class MetricsServer:
-    """Tiny HTTP server exposing /metrics and /healthz."""
+    """Tiny HTTP server exposing Prometheus, JSON, SSE, and health endpoints."""
 
-    def __init__(self, host: str, port: int, registry: CollectorRegistry) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        registry: CollectorRegistry,
+        *,
+        snapshot_provider: Callable[[], dict[str, Any]] | None = None,
+        stream_interval_s: float = 1.0,
+    ) -> None:
         self.host = host
         self.port = port
         self.registry = registry
+        self.snapshot_provider = snapshot_provider or (lambda: build_snapshot(registry))
+        self.stream_interval_s = stream_interval_s
+        self._stop_event = threading.Event()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         registry = self.registry
+        snapshot_provider = self.snapshot_provider
+        stream_interval_s = self.stream_interval_s
+        stop_event = self._stop_event
+        stop_event.clear()
+
+        def _snapshot_json() -> bytes:
+            return json.dumps(snapshot_provider(), separators=(",", ":"), allow_nan=False).encode(
+                "utf-8"
+            )
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                if self.path == "/metrics":
+                path = urlsplit(self.path).path
+                if path == "/metrics":
                     body = generate_latest(registry)
-                    content_type = CONTENT_TYPE_LATEST
-                elif self.path == "/healthz":
+                    self.send_response(200)
+                    self.send_header("Content-Type", CONTENT_TYPE_LATEST)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif path == "/metrics.json":
+                    body = _snapshot_json()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif path == "/metrics/stream":
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("X-Accel-Buffering", "no")
+                        self.end_headers()
+                        while not stop_event.is_set():
+                            self.wfile.write(b"event: metrics\ndata: " + _snapshot_json() + b"\n\n")
+                            self.wfile.flush()
+                            if stop_event.wait(stream_interval_s):
+                                break
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    self.close_connection = True
+                elif path == "/healthz":
                     body = b"ok\n"
-                    content_type = "text/plain; charset=utf-8"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 else:
                     self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self._httpd.daemon_threads = True
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
             name=f"metrics-{self.port}",
@@ -171,6 +338,7 @@ class MetricsServer:
         self._thread.start()
 
     def stop(self) -> None:
+        self._stop_event.set()
         httpd, thread = self._httpd, self._thread
         self._httpd = None
         self._thread = None
@@ -181,4 +349,4 @@ class MetricsServer:
             thread.join(timeout=2.0)
 
 
-__all__ = ["ServiceMetrics", "MetricsServer"]
+__all__ = ["ServiceMetrics", "MetricsServer", "build_snapshot"]
