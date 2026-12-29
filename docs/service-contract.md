@@ -88,9 +88,9 @@ also carry `event_id` and `correlation_id`, and failures include
 Durations use `time.monotonic_ns()` inside each process, so they are not
 affected by wall-clock adjustments. End-to-end and cross-service comparisons
 use wall-clock timestamps; synchronize clocks across nodes (for example with
-`chrony`) before comparing timestamps from different machines. The optional
-dashboard stack lives under `deploy/monitoring/` and scrapes the service
-metrics plus node and GPU exporters.
+`chrony`) before comparing timestamps from different machines. Importable
+Prometheus scrape configuration and Grafana dashboard assets live under
+`deploy/monitoring/` for connecting services to an existing monitoring stack.
 
 ## Shutdown
 

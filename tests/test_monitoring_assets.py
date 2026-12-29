@@ -1,4 +1,4 @@
-"""Static checks for the local Prometheus/Grafana monitoring assets."""
+"""Static checks for the importable monitoring assets."""
 
 from __future__ import annotations
 
@@ -41,37 +41,46 @@ class TestMonitoringAssets(unittest.TestCase):
         ):
             self.assertIn(metric, expressions)
 
-    def test_prometheus_scrapes_services_and_exporters(self) -> None:
-        config = (MONITORING / "prometheus.yml").read_text(encoding="utf-8")
-        for target in (
-            "example-python:9101",
-            "example-binary:9102",
-            "node-exporter:9100",
-            "nvidia-gpu-exporter:9835",
-        ):
-            self.assertIn(target, config)
+    def test_grafana_dashboard_is_importable_with_datasource_variable(self) -> None:
+        dashboard = json.loads(
+            (MONITORING / "grafana" / "dashboards" / "steve-overview.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        variables = {item["name"]: item for item in dashboard["templating"]["list"]}
+        self.assertEqual(variables["datasource"]["type"], "datasource")
+        self.assertEqual(variables["datasource"]["query"], "prometheus")
+        for panel in dashboard["panels"]:
+            self.assertEqual(panel["datasource"]["uid"], "${datasource}")
+            for target in panel["targets"]:
+                self.assertEqual(target["datasource"]["uid"], "${datasource}")
 
-    def test_monitoring_compose_defines_stack_and_optional_gpu_exporter(self) -> None:
-        compose = (MONITORING / "compose.yml").read_text(encoding="utf-8")
-        for service in (
-            "prometheus:",
-            "grafana:",
-            "node-exporter:",
-            "nvidia-gpu-exporter:",
-        ):
+    def test_prometheus_scrape_snippet_targets_services(self) -> None:
+        snippet = (MONITORING / "prometheus-scrape.yml").read_text(encoding="utf-8")
+        self.assertIn("job_name: steve-services", snippet)
+        self.assertIn("127.0.0.1:9101", snippet)
+        self.assertIn("127.0.0.1:9102", snippet)
+        self.assertIn("service: example-python", snippet)
+        self.assertIn("service: example-binary", snippet)
+        self.assertIn("9100", snippet)
+        self.assertIn("9835", snippet)
+
+    def test_exporters_compose_does_not_bundle_prometheus_or_grafana(self) -> None:
+        compose = (MONITORING / "exporters.yml").read_text(encoding="utf-8")
+        for service in ("node-exporter:", "nvidia-gpu-exporter:"):
             self.assertIn(service, compose)
         self.assertIn('profiles: ["gpu"]', compose)
+        self.assertNotIn("\n  prometheus:\n", compose)
+        self.assertNotIn("\n  grafana:\n", compose)
 
-    def test_grafana_provisioning_points_to_platform_prometheus(self) -> None:
-        datasource = (
-            MONITORING / "grafana" / "provisioning" / "datasources" / "prometheus.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("url: http://prometheus:9090", datasource)
-        self.assertIn("uid: prometheus", datasource)
-        dashboards = (
-            MONITORING / "grafana" / "provisioning" / "dashboards" / "dashboards.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("path: /var/lib/grafana/dashboards", dashboards)
+    def test_import_guide_references_all_assets(self) -> None:
+        guide = (MONITORING / "README.md").read_text(encoding="utf-8")
+        for name in (
+            "prometheus-scrape.yml",
+            "steve-overview.json",
+            "exporters.yml",
+        ):
+            self.assertIn(name, guide)
 
 
 if __name__ == "__main__":
