@@ -59,13 +59,19 @@ example exposes metrics on port `9102`. The raw NATS server is available on
 Every service records monotonic stage durations and emits them both as
 structured JSON logs (`stage`, `stage_started_at_ns`, `duration_ms`,
 `event_type`, plus `event_id`/`correlation_id` when available) and as live
-metrics on `METRICS_HOST:METRICS_PORT`:
+metrics:
 
 - `GET /metrics` — Prometheus exposition format.
 - `GET /metrics.json` — stack-neutral JSON snapshot of every metric family,
   sample, label set, histogram bucket, and summary quantile.
 - `GET /metrics/stream` — Server-Sent Events stream emitting the same JSON
   snapshot immediately and then every `LIVE_METRICS_INTERVAL_S` (default `1`).
+
+Paths are relative to `METRICS_PATH_PREFIX` (empty by default). Services with
+their own HTTP server can set `METRICS_STANDALONE=false` and mount
+`runtime.metrics_endpoints` under a route prefix on that existing URL instead
+of opening a separate metrics port; NATS-only services use
+`METRICS_HOST:METRICS_PORT` as their single HTTP endpoint.
 
 Latency metric families:
 

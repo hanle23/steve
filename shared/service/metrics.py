@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -36,6 +37,22 @@ _LATENCY_BUCKETS = (
     30.0,
 )
 _SNAPSHOT_SCHEMA_VERSION = 1
+_PATH_PREFIX_RE = re.compile(r"^(?:/[A-Za-z0-9._~-]+)+$")
+
+
+def normalize_metrics_path_prefix(value: str | None) -> str:
+    """Validate a route prefix such as ``/steve``; empty means the URL root."""
+    if value is None:
+        return ""
+    normalized = value.strip()
+    if normalized in {"", "/"}:
+        return ""
+    if not _PATH_PREFIX_RE.fullmatch(normalized):
+        raise ValueError(
+            f"invalid metrics path prefix {value!r}: "
+            "expected a leading slash and path segments without trailing slash"
+        )
+    return normalized
 
 
 def _serialize_labels(labels: Any) -> dict[str, str]:
@@ -249,6 +266,53 @@ class ServiceMetrics:
         return build_snapshot(self.registry, self.service_name)
 
 
+class MetricsEndpoints:
+    """Framework-neutral renderers and route paths for live metrics.
+
+    Services with their own HTTP server can set ``METRICS_STANDALONE=false``
+    and mount these paths/renderers on their existing URL instead of opening
+    a separate metrics port.
+    """
+
+    def __init__(
+        self,
+        registry: CollectorRegistry,
+        *,
+        snapshot_provider: Callable[[], dict[str, Any]] | None = None,
+        stream_interval_s: float = 1.0,
+        path_prefix: str = "",
+    ) -> None:
+        if stream_interval_s <= 0:
+            raise ValueError("stream_interval_s must be greater than zero")
+        self.registry = registry
+        self.snapshot_provider = snapshot_provider or (lambda: build_snapshot(registry))
+        self.stream_interval_s = stream_interval_s
+        self.path_prefix = normalize_metrics_path_prefix(path_prefix)
+        self.prometheus_path = f"{self.path_prefix}/metrics"
+        self.snapshot_path = f"{self.path_prefix}/metrics.json"
+        self.stream_path = f"{self.path_prefix}/metrics/stream"
+        self.health_path = f"{self.path_prefix}/healthz"
+
+    def render_prometheus(self) -> bytes:
+        return generate_latest(self.registry)
+
+    def render_snapshot(self) -> bytes:
+        return json.dumps(self.snapshot_provider(), separators=(",", ":"), allow_nan=False).encode(
+            "utf-8"
+        )
+
+    @staticmethod
+    def render_health() -> bytes:
+        return b"ok\n"
+
+    def stream_chunks(self, stop_event: threading.Event) -> Iterator[bytes]:
+        """Yield SSE events until ``stop_event`` is set or the consumer stops."""
+        while not stop_event.is_set():
+            yield b"event: metrics\ndata: " + self.render_snapshot() + b"\n\n"
+            if stop_event.wait(self.stream_interval_s):
+                break
+
+
 class MetricsServer:
     """Tiny HTTP server exposing Prometheus, JSON, SSE, and health endpoints."""
 
@@ -260,63 +324,62 @@ class MetricsServer:
         *,
         snapshot_provider: Callable[[], dict[str, Any]] | None = None,
         stream_interval_s: float = 1.0,
+        path_prefix: str = "",
+        endpoints: MetricsEndpoints | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.registry = registry
-        self.snapshot_provider = snapshot_provider or (lambda: build_snapshot(registry))
-        self.stream_interval_s = stream_interval_s
+        self.endpoints = endpoints or MetricsEndpoints(
+            registry,
+            snapshot_provider=snapshot_provider,
+            stream_interval_s=stream_interval_s,
+            path_prefix=path_prefix,
+        )
+        self.snapshot_provider = self.endpoints.snapshot_provider
+        self.stream_interval_s = self.endpoints.stream_interval_s
         self._stop_event = threading.Event()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        registry = self.registry
-        snapshot_provider = self.snapshot_provider
-        stream_interval_s = self.stream_interval_s
+        endpoints = self.endpoints
         stop_event = self._stop_event
         stop_event.clear()
-
-        def _snapshot_json() -> bytes:
-            return json.dumps(snapshot_provider(), separators=(",", ":"), allow_nan=False).encode(
-                "utf-8"
-            )
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 path = urlsplit(self.path).path
-                if path == "/metrics":
-                    body = generate_latest(registry)
+                if path == endpoints.prometheus_path:
+                    body = endpoints.render_prometheus()
                     self.send_response(200)
                     self.send_header("Content-Type", CONTENT_TYPE_LATEST)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                elif path == "/metrics.json":
-                    body = _snapshot_json()
+                elif path == endpoints.snapshot_path:
+                    body = endpoints.render_snapshot()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                elif path == "/metrics/stream":
+                elif path == endpoints.stream_path:
                     try:
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                         self.send_header("Cache-Control", "no-cache")
                         self.send_header("X-Accel-Buffering", "no")
                         self.end_headers()
-                        while not stop_event.is_set():
-                            self.wfile.write(b"event: metrics\ndata: " + _snapshot_json() + b"\n\n")
+                        for chunk in endpoints.stream_chunks(stop_event):
+                            self.wfile.write(chunk)
                             self.wfile.flush()
-                            if stop_event.wait(stream_interval_s):
-                                break
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                     self.close_connection = True
-                elif path == "/healthz":
-                    body = b"ok\n"
+                elif path == endpoints.health_path:
+                    body = endpoints.render_health()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/plain; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -349,4 +412,10 @@ class MetricsServer:
             thread.join(timeout=2.0)
 
 
-__all__ = ["ServiceMetrics", "MetricsServer", "build_snapshot"]
+__all__ = [
+    "MetricsEndpoints",
+    "MetricsServer",
+    "ServiceMetrics",
+    "build_snapshot",
+    "normalize_metrics_path_prefix",
+]

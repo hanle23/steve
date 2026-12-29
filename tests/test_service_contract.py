@@ -61,6 +61,8 @@ class TestServiceConfig(unittest.TestCase):
             {
                 "SERVICE_NAME": "example-python",
                 "METRICS_PORT": "9200",
+                "METRICS_PATH_PREFIX": "/steve",
+                "METRICS_STANDALONE": "false",
                 "LIVE_METRICS_INTERVAL_S": "0.25",
                 "HEARTBEAT_INTERVAL_S": "0.5",
                 "LOG_LEVEL": "debug",
@@ -68,10 +70,16 @@ class TestServiceConfig(unittest.TestCase):
         )
         self.assertEqual(cfg.service_name, "example-python")
         self.assertEqual(cfg.metrics_port, 9200)
+        self.assertEqual(cfg.metrics_path_prefix, "/steve")
+        self.assertFalse(cfg.metrics_standalone)
         self.assertEqual(cfg.live_metrics_interval_s, 0.25)
         self.assertEqual(cfg.heartbeat_interval_s, 0.5)
         self.assertEqual(cfg.log_level, "DEBUG")
         self.assertEqual(cfg.subject_prefix, "steve")
+
+        defaults = ServiceConfig.from_env({"SERVICE_NAME": "defaults"})
+        self.assertEqual(defaults.metrics_path_prefix, "")
+        self.assertTrue(defaults.metrics_standalone)
 
     def test_missing_service_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "SERVICE_NAME"):
@@ -88,6 +96,12 @@ class TestServiceConfig(unittest.TestCase):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "not-a-float"})
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "0"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "steve"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "/steve/"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_STANDALONE": "maybe"})
 
 
 class TestJsonLogging(unittest.TestCase):

@@ -1,12 +1,16 @@
 # Connecting Steve metrics to a monitoring stack
 
 Steve does not bundle Prometheus or Grafana. Each service exposes live metrics
-on its `METRICS_PORT` (the example compose services publish them on host ports
-`9101` and `9102`) and is not tied to a particular monitoring stack.
+on its HTTP URL (NATS-only services use `METRICS_PORT`; the example compose
+services publish them on host ports `9101` and `9102`) and is not tied to a
+particular monitoring stack. Services with an existing HTTP server can set
+`METRICS_STANDALONE=false` and mount the metrics routes under a path prefix
+on that server instead of using a separate port.
 
 ## Stack-neutral live metrics
 
-Every service exposes the same metrics through:
+Every service exposes the same metrics under `METRICS_PATH_PREFIX` (empty by
+default) through:
 
 - `GET /metrics.json` — JSON snapshot suitable for any polling collector or
   dashboard (`schema_version: 1`, `service`, `timestamp`, `timestamp_ns`, and

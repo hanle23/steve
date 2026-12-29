@@ -25,7 +25,7 @@ from shared.events.types.system import SystemHeartbeat
 from shared.observability import StageTimer
 from shared.service.config import ServiceConfig
 from shared.service.logging import configure_logging
-from shared.service.metrics import MetricsServer, ServiceMetrics
+from shared.service.metrics import MetricsEndpoints, MetricsServer, ServiceMetrics
 
 T = TypeVar("T")
 
@@ -52,12 +52,17 @@ class ServiceRuntime:
             self.dlq = InMemoryDeadLetterQueue()
         self.metrics = metrics or ServiceMetrics(config.service_name)
         self.timing = StageTimer(config.service_name, self.metrics, self.logger)
+        self.metrics_endpoints = MetricsEndpoints(
+            self.metrics.registry,
+            snapshot_provider=self.metrics.snapshot,
+            stream_interval_s=config.live_metrics_interval_s,
+            path_prefix=config.metrics_path_prefix,
+        )
         self.metrics_server = MetricsServer(
             config.metrics_host,
             config.metrics_port,
             self.metrics.registry,
-            snapshot_provider=self.metrics.snapshot,
-            stream_interval_s=config.live_metrics_interval_s,
+            endpoints=self.metrics_endpoints,
         )
         self.bus: Bus = bus or NatsBus(
             config.nats_url,
@@ -249,7 +254,8 @@ class ServiceRuntime:
         self._started_monotonic = time.monotonic()
         self._started_wall = time.time()
         self.metrics.mark_started()
-        self.metrics_server.start()
+        if self.config.metrics_standalone:
+            self.metrics_server.start()
         try:
             await self.bus.connect()
             await self.setup()

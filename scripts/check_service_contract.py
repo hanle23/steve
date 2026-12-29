@@ -37,6 +37,7 @@ import nats  # noqa: E402
 from shared.bus.subjects import event_filter  # noqa: E402
 from shared.events import DEFAULT_REGISTRY, EventSchemaError, decode  # noqa: E402
 from shared.events.types.system import SystemHeartbeat  # noqa: E402
+from shared.service.metrics import normalize_metrics_path_prefix  # noqa: E402
 
 
 class ContractFailure(RuntimeError):
@@ -49,8 +50,8 @@ def _find_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _fetch_metrics(port: int) -> tuple[int, str]:
-    url = f"http://127.0.0.1:{port}/metrics"
+def _fetch_metrics(port: int, path_prefix: str = "") -> tuple[int, str]:
+    url = f"http://127.0.0.1:{port}{path_prefix}/metrics"
     try:
         with urllib.request.urlopen(url, timeout=2.0) as response:
             return response.status, response.read().decode("utf-8", errors="replace")
@@ -58,8 +59,8 @@ def _fetch_metrics(port: int) -> tuple[int, str]:
         raise ContractFailure(f"metrics endpoint {url} is unreachable: {exc}") from exc
 
 
-def _fetch_json_snapshot(port: int) -> dict[str, Any]:
-    url = f"http://127.0.0.1:{port}/metrics.json"
+def _fetch_json_snapshot(port: int, path_prefix: str = "") -> dict[str, Any]:
+    url = f"http://127.0.0.1:{port}{path_prefix}/metrics.json"
     try:
         with urllib.request.urlopen(url, timeout=2.0) as response:
             if response.status != 200:
@@ -79,8 +80,8 @@ def _fetch_json_snapshot(port: int) -> dict[str, Any]:
     return snapshot
 
 
-def _fetch_sse_snapshot(port: int) -> dict[str, Any]:
-    url = f"http://127.0.0.1:{port}/metrics/stream"
+def _fetch_sse_snapshot(port: int, path_prefix: str = "") -> dict[str, Any]:
+    url = f"http://127.0.0.1:{port}{path_prefix}/metrics/stream"
     try:
         with urllib.request.urlopen(url, timeout=3.0) as response:
             if response.status != 200:
@@ -154,6 +155,10 @@ async def run_conformance(args: argparse.Namespace) -> None:
     nats_url: str = args.nats_url or os.environ.get("NATS_URL", "nats://127.0.0.1:4222")
     prefix: str = args.subject_prefix or f"steve_test_{os.getpid()}_{int(time.time() * 1000)}"
     metrics_port = args.metrics_port or _find_free_port()
+    raw_path_prefix = args.metrics_path_prefix
+    if raw_path_prefix is None:
+        raw_path_prefix = os.environ.get("METRICS_PATH_PREFIX", "")
+    metrics_path_prefix = normalize_metrics_path_prefix(raw_path_prefix)
     shutdown_timeout_s = float(args.shutdown_timeout_s)
     startup_timeout_s = float(args.timeout)
     probe_subject = event_filter(args.probe_subject, prefix) if args.probe_subject else None
@@ -209,6 +214,7 @@ async def run_conformance(args: argparse.Namespace) -> None:
             "LOG_LEVEL": args.log_level,
             "METRICS_HOST": "127.0.0.1",
             "METRICS_PORT": str(metrics_port),
+            "METRICS_PATH_PREFIX": metrics_path_prefix,
             "HEARTBEAT_INTERVAL_S": str(args.heartbeat_interval_s),
             "SHUTDOWN_TIMEOUT_S": str(shutdown_timeout_s),
         }
@@ -271,7 +277,9 @@ async def run_conformance(args: argparse.Namespace) -> None:
             print(f"PASS expected events observed ({sorted(expected_types)})")
 
         # 3. Metrics endpoint.
-        status, metrics_body = await asyncio.to_thread(_fetch_metrics, metrics_port)
+        status, metrics_body = await asyncio.to_thread(
+            _fetch_metrics, metrics_port, metrics_path_prefix
+        )
         if status != 200:
             raise ContractFailure(f"/metrics returned HTTP {status}")
         for metric_name in (
@@ -282,9 +290,11 @@ async def run_conformance(args: argparse.Namespace) -> None:
         ):
             if metric_name not in metrics_body:
                 raise ContractFailure(f"/metrics response is missing {metric_name!r}")
-        snapshot = await asyncio.to_thread(_fetch_json_snapshot, metrics_port)
+        snapshot = await asyncio.to_thread(_fetch_json_snapshot, metrics_port, metrics_path_prefix)
         _validate_snapshot(snapshot, service_name, "/metrics.json")
-        stream_snapshot = await asyncio.to_thread(_fetch_sse_snapshot, metrics_port)
+        stream_snapshot = await asyncio.to_thread(
+            _fetch_sse_snapshot, metrics_port, metrics_path_prefix
+        )
         _validate_snapshot(stream_snapshot, service_name, "/metrics/stream")
         print(f"PASS metrics and live export exposed on port {metrics_port}")
 
@@ -392,6 +402,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--nats-url")
     parser.add_argument("--subject-prefix")
     parser.add_argument("--metrics-port", type=int)
+    parser.add_argument(
+        "--metrics-path-prefix",
+        help="Route prefix used for metrics endpoints (defaults to METRICS_PATH_PREFIX or root).",
+    )
     parser.add_argument(
         "--probe-subject",
         help="Event-type filter relative to the prefix for malformed-input probing.",

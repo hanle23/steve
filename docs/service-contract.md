@@ -37,7 +37,9 @@ Configuration comes only from environment variables:
 | `BUS_SUBJECT_PREFIX` | Subject namespace | `steve` |
 | `LOG_LEVEL` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` | `INFO` |
 | `METRICS_HOST` | Metrics bind address | `127.0.0.1` |
-| `METRICS_PORT` | Metrics HTTP port | `9100` |
+| `METRICS_PORT` | Standalone metrics HTTP port | `9100` |
+| `METRICS_PATH_PREFIX` | Optional route prefix, e.g. `/steve` | empty (root) |
+| `METRICS_STANDALONE` | Start a dedicated metrics HTTP listener | `true` |
 | `LIVE_METRICS_INTERVAL_S` | Live metrics SSE snapshot period | `1` |
 | `HEARTBEAT_INTERVAL_S` | Heartbeat period | `5` |
 | `SHUTDOWN_TIMEOUT_S` | Graceful shutdown budget | `10` |
@@ -61,8 +63,8 @@ Logs are structured JSON lines on stdout. Each line includes at least
 
 ## Metrics
 
-Each service exposes live metrics over HTTP on `METRICS_HOST:METRICS_PORT`
-in both Prometheus and stack-neutral formats:
+Each service exposes live metrics over HTTP in both Prometheus and stack-neutral
+formats. Paths are relative to `METRICS_PATH_PREFIX` (empty by default):
 
 - `GET /metrics` — Prometheus exposition format.
 - `GET /metrics.json` — JSON snapshot of current metrics. Top-level fields are
@@ -78,6 +80,21 @@ in both Prometheus and stack-neutral formats:
   current snapshot is sent immediately and then every
   `LIVE_METRICS_INTERVAL_S` seconds.
 - `GET /healthz` — liveness check (`ok`).
+
+When `METRICS_STANDALONE=true` (default), the runtime serves these endpoints on
+`METRICS_HOST:METRICS_PORT`. A service that already has its own HTTP server or
+URL should set `METRICS_STANDALONE=false` and mount `runtime.metrics_endpoints`
+on that existing listener instead of taking another port:
+
+- choose a route namespace with `METRICS_PATH_PREFIX` (for example `/steve`)
+- use `endpoints.prometheus_path`, `endpoints.snapshot_path`,
+  `endpoints.stream_path`, and `endpoints.health_path` as the routes
+- render bodies with `endpoints.render_prometheus()`,
+  `endpoints.render_snapshot()`, `endpoints.render_health()`, or stream
+  `endpoints.stream_chunks(stop_event)`
+
+This keeps metrics on the service's main URL/port and avoids collisions with
+routes such as an LLM server's own endpoints.
 
 Any monitoring stack or dashboard can poll `/metrics.json` or subscribe to
 `/metrics/stream` without depending on Prometheus or Grafana. The optional
@@ -143,5 +160,7 @@ uv run python scripts/check_service_contract.py \
   -- python -m services.example_python
 ```
 
-It verifies startup, heartbeat/schema validity, expected events, metrics,
-malformed-input resilience, JSON logs, and clean SIGTERM shutdown.
+It verifies startup, heartbeat/schema validity, expected events, Prometheus
+and JSON/SSE metrics, malformed-input resilience, JSON logs, and clean
+SIGTERM shutdown. Pass `--metrics-path-prefix` when the service uses a
+non-empty `METRICS_PATH_PREFIX`.

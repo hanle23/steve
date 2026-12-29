@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import socket
+import threading
 import time
 import unittest
 import urllib.request
@@ -17,7 +18,13 @@ from shared.events import DEFAULT_REGISTRY, Envelope
 from shared.events.types.system import SystemHeartbeat
 from shared.events.types.vision import PersonEntered
 from shared.observability import StageTimer
-from shared.service import MetricsServer, ServiceConfig, ServiceMetrics, ServiceRuntime
+from shared.service import (
+    MetricsEndpoints,
+    MetricsServer,
+    ServiceConfig,
+    ServiceMetrics,
+    ServiceRuntime,
+)
 
 
 def _free_port() -> int:
@@ -321,6 +328,36 @@ class TestLiveMetricsExport(unittest.TestCase):
                 self.assertIn("steve_stage_latency_seconds", response.read().decode())
         finally:
             server.stop()
+
+    def test_metrics_endpoints_can_be_mounted_under_a_path_prefix(self) -> None:
+        metrics = ServiceMetrics("mounted-test")
+        metrics.mark_started()
+        metrics.record_stage_latency("handler", "vision.person_entered", 0.125)
+        endpoints = MetricsEndpoints(
+            metrics.registry,
+            snapshot_provider=metrics.snapshot,
+            path_prefix="/steve",
+        )
+
+        self.assertEqual(endpoints.prometheus_path, "/steve/metrics")
+        self.assertEqual(endpoints.snapshot_path, "/steve/metrics.json")
+        self.assertEqual(endpoints.stream_path, "/steve/metrics/stream")
+        self.assertEqual(endpoints.health_path, "/steve/healthz")
+
+        snapshot = json.loads(endpoints.render_snapshot())
+        self.assertEqual(snapshot["service"], "mounted-test")
+        self.assertIn("steve_stage_latency_seconds", snapshot["metrics"])
+        self.assertIn(b"steve_service_up", endpoints.render_prometheus())
+        self.assertEqual(endpoints.render_health(), b"ok\n")
+
+        stop_event = threading.Event()
+        stream = endpoints.stream_chunks(stop_event)
+        chunk = next(stream)
+        stop_event.set()
+        stream.close()
+        self.assertTrue(chunk.startswith(b"event: metrics\ndata: "))
+        streamed = json.loads(chunk.partition(b"data: ")[2].strip())
+        self.assertEqual(streamed["service"], "mounted-test")
 
 
 if __name__ == "__main__":
