@@ -198,6 +198,15 @@ class TestAdapterConfig(unittest.TestCase):
             await service._handle_line(valid)
             self.assertEqual(len(fake_bus.published), 1)
             self.assertIsInstance(fake_bus.published[0], PersonEntered)
+            parse_count = service.metrics.registry.get_sample_value(
+                "steve_stage_latency_seconds_count",
+                {
+                    "service": "adapter-test",
+                    "stage": "adapter.parse",
+                    "event_type": "vision.person_entered",
+                },
+            )
+            self.assertEqual(parse_count, 2.0)
 
         asyncio.run(scenario())
 

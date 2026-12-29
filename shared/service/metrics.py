@@ -12,7 +12,24 @@ from prometheus_client import (
     CollectorRegistry,
     Counter,
     Gauge,
+    Histogram,
     generate_latest,
+)
+
+_LATENCY_BUCKETS = (
+    0.001,
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+    10.0,
+    30.0,
 )
 
 
@@ -64,6 +81,20 @@ class ServiceMetrics:
             ["service"],
             registry=self.registry,
         )
+        self.stage_latency_seconds = Histogram(
+            "steve_stage_latency_seconds",
+            "Duration of service pipeline stages in seconds.",
+            ["service", "stage", "event_type"],
+            buckets=_LATENCY_BUCKETS,
+            registry=self.registry,
+        )
+        self.event_e2e_latency_seconds = Histogram(
+            "steve_event_e2e_latency_seconds",
+            "End-to-end latency from producer timestamp to handler entry, in seconds.",
+            ["service", "event_type"],
+            buckets=_LATENCY_BUCKETS,
+            registry=self.registry,
+        )
 
     def mark_started(self) -> None:
         self.up.labels(self.service_name).set(1)
@@ -86,6 +117,16 @@ class ServiceMetrics:
 
     def record_child_restart(self) -> None:
         self.child_restarts.labels(self.service_name).inc()
+
+    def record_stage_latency(self, stage: str, event_type: str | None, seconds: float) -> None:
+        self.stage_latency_seconds.labels(
+            self.service_name, stage, event_type or "unknown"
+        ).observe(max(0.0, seconds))
+
+    def record_e2e_latency(self, event_type: str, seconds: float) -> None:
+        self.event_e2e_latency_seconds.labels(self.service_name, event_type).observe(
+            max(0.0, seconds)
+        )
 
 
 class MetricsServer:

@@ -63,7 +63,11 @@ class BinaryAdapterService(ServiceRuntime):
         if not text:
             return
         try:
-            payload = self.parse_line(text)
+            with self.timing.stage(
+                "adapter.parse",
+                event_type=self.adapter_config.event_type,
+            ):
+                payload = self.parse_line(text)
             await self.publish(payload, provenance=self.adapter_config.provenance)
         except (json.JSONDecodeError, ValidationError, ValueError, TypeError) as exc:
             self.record_invalid(

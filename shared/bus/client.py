@@ -26,6 +26,7 @@ from shared.events import (
     encode,
 )
 from shared.events.deadletter import DeadLetter, DeadLetterQueue, InMemoryDeadLetterQueue
+from shared.observability import StageTimer
 
 EventHandler = Callable[[Envelope, BaseModel], Awaitable[None] | None]
 
@@ -86,6 +87,7 @@ class NatsBus:
         logger: logging.Logger | None = None,
         on_invalid: Callable[[], None] | None = None,
         name: str | None = None,
+        stage_timer: StageTimer | None = None,
     ) -> None:
         self.url = url
         self.prefix = prefix
@@ -94,6 +96,7 @@ class NatsBus:
         self.logger = logger or logging.getLogger("steve.bus")
         self.on_invalid = on_invalid
         self.name = name
+        self.stage_timer = stage_timer
         self._nc: NatsClient | None = None
 
     @property
@@ -172,8 +175,16 @@ class NatsBus:
         subject = event_filter(pattern, self.prefix)
 
         async def _callback(msg: Msg) -> None:
+            decode_fields: dict[str, Any] = {}
             try:
-                envelope, payload = decode(self.registry, msg.data)
+                if self.stage_timer is not None:
+                    with self.stage_timer.stage("bus.decode", fields=decode_fields):
+                        envelope, payload = decode(self.registry, msg.data)
+                        decode_fields["event_type"] = envelope.type
+                        decode_fields["event_id"] = envelope.id
+                        decode_fields["correlation_id"] = envelope.correlation_id
+                else:
+                    envelope, payload = decode(self.registry, msg.data)
             except EventSchemaError as exc:
                 text, event_type, version = _raw_description(msg.data)
                 self.dlq.append(

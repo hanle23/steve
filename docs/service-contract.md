@@ -65,7 +65,32 @@ Each service exposes Prometheus metrics at `GET /metrics` on
 metrics include `steve_service_up`, `steve_service_start_time_seconds`,
 `steve_service_heartbeats_total`, `steve_service_events_published_total`,
 `steve_service_events_received_total`, `steve_service_events_invalid_total`,
-and `steve_service_child_restarts_total`.
+`steve_service_child_restarts_total`, `steve_stage_latency_seconds`, and
+`steve_event_e2e_latency_seconds`.
+
+## Latency instrumentation
+
+The runtime records two Prometheus histograms:
+
+- `steve_stage_latency_seconds{service,stage,event_type}` — duration of a
+  named stage within a service. Built-in stages are `bus.decode` (message
+  validation/decoding), `handler` (subscriber callback), `bus.publish`
+  (event encode + publish), and `adapter.parse` (wrapped-binary output
+  parsing). Services can add stages using `shared.observability.StageTimer`.
+- `steve_event_e2e_latency_seconds{service,event_type}` — time from the
+  event envelope's producer timestamp (`ts_ns`) to consumer handler entry.
+
+Every stage emits a structured JSON log entry with `stage`,
+`stage_started_at_ns`, `duration_ms`, and `event_type`; event-scoped stages
+also carry `event_id` and `correlation_id`, and failures include
+`error_type`.
+
+Durations use `time.monotonic_ns()` inside each process, so they are not
+affected by wall-clock adjustments. End-to-end and cross-service comparisons
+use wall-clock timestamps; synchronize clocks across nodes (for example with
+`chrony`) before comparing timestamps from different machines. The optional
+dashboard stack lives under `deploy/monitoring/` and scrapes the service
+metrics plus node and GPU exporters.
 
 ## Shutdown
 

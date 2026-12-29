@@ -207,6 +207,7 @@ async def run_conformance(args: argparse.Namespace) -> None:
             "steve_service_up",
             f'service="{service_name}"',
             "steve_service_heartbeats_total",
+            "steve_stage_latency_seconds",
         ):
             if metric_name not in metrics_body:
                 raise ContractFailure(f"/metrics response is missing {metric_name!r}")
@@ -284,6 +285,11 @@ async def run_conformance(args: argparse.Namespace) -> None:
         if not json_logs:
             raise ContractFailure(
                 "service produced no structured JSON logs\n"
+                + _diagnostics(stdout_lines, stderr_lines)
+            )
+        if not any("stage" in entry and "duration_ms" in entry for entry in json_logs):
+            raise ContractFailure(
+                "service produced no structured stage timing logs\n"
                 + _diagnostics(stdout_lines, stderr_lines)
             )
         print(f"PASS structured JSON logs ({len(json_logs)} lines)")
