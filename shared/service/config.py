@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from shared.bus.subjects import DEFAULT_SUBJECT_PREFIX, validate_subject_prefix
+from shared.service.metrics import normalize_metrics_path_prefix
 
 _ALLOWED_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
@@ -32,6 +33,18 @@ def _parse_float(source: Mapping[str, str], name: str) -> float | None:
         raise ValueError(f"invalid {name}={raw!r}: {exc}") from exc
 
 
+def _parse_bool(source: Mapping[str, str], name: str) -> bool | None:
+    raw = source.get(name)
+    if raw is None or raw == "":
+        return None
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"invalid {name}={raw!r}: expected a boolean")
+
+
 class ServiceConfig(BaseModel):
     """Contract configuration loaded exclusively from environment variables."""
 
@@ -43,9 +56,17 @@ class ServiceConfig(BaseModel):
     log_level: str = "INFO"
     metrics_host: str = "127.0.0.1"
     metrics_port: int = Field(default=9100, ge=1, le=65535)
+    metrics_path_prefix: str = ""
+    metrics_standalone: bool = True
+    live_metrics_interval_s: float = Field(default=1.0, gt=0)
     heartbeat_interval_s: float = Field(default=5.0, gt=0)
     shutdown_timeout_s: float = Field(default=10.0, gt=0)
     dlq_path: str | None = None
+
+    @field_validator("metrics_path_prefix")
+    @classmethod
+    def _validate_metrics_path_prefix(cls, value: str) -> str:
+        return normalize_metrics_path_prefix(value)
 
     @field_validator("subject_prefix")
     @classmethod
@@ -74,6 +95,8 @@ class ServiceConfig(BaseModel):
             raise ValueError("SERVICE_NAME environment variable is required")
 
         port = _parse_int(source, "METRICS_PORT")
+        live_metrics_interval = _parse_float(source, "LIVE_METRICS_INTERVAL_S")
+        metrics_standalone = _parse_bool(source, "METRICS_STANDALONE")
         heartbeat = _parse_float(source, "HEARTBEAT_INTERVAL_S")
         shutdown = _parse_float(source, "SHUTDOWN_TIMEOUT_S")
         return cls(
@@ -83,6 +106,11 @@ class ServiceConfig(BaseModel):
             log_level=source.get("LOG_LEVEL") or "INFO",
             metrics_host=source.get("METRICS_HOST") or "127.0.0.1",
             metrics_port=9100 if port is None else port,
+            metrics_path_prefix=source.get("METRICS_PATH_PREFIX") or "",
+            metrics_standalone=True if metrics_standalone is None else metrics_standalone,
+            live_metrics_interval_s=(
+                1.0 if live_metrics_interval is None else live_metrics_interval
+            ),
             heartbeat_interval_s=5.0 if heartbeat is None else heartbeat,
             shutdown_timeout_s=10.0 if shutdown is None else shutdown,
             dlq_path=source.get("DLQ_PATH") or None,

@@ -61,15 +61,25 @@ class TestServiceConfig(unittest.TestCase):
             {
                 "SERVICE_NAME": "example-python",
                 "METRICS_PORT": "9200",
+                "METRICS_PATH_PREFIX": "/steve",
+                "METRICS_STANDALONE": "false",
+                "LIVE_METRICS_INTERVAL_S": "0.25",
                 "HEARTBEAT_INTERVAL_S": "0.5",
                 "LOG_LEVEL": "debug",
             }
         )
         self.assertEqual(cfg.service_name, "example-python")
         self.assertEqual(cfg.metrics_port, 9200)
+        self.assertEqual(cfg.metrics_path_prefix, "/steve")
+        self.assertFalse(cfg.metrics_standalone)
+        self.assertEqual(cfg.live_metrics_interval_s, 0.25)
         self.assertEqual(cfg.heartbeat_interval_s, 0.5)
         self.assertEqual(cfg.log_level, "DEBUG")
         self.assertEqual(cfg.subject_prefix, "steve")
+
+        defaults = ServiceConfig.from_env({"SERVICE_NAME": "defaults"})
+        self.assertEqual(defaults.metrics_path_prefix, "")
+        self.assertTrue(defaults.metrics_standalone)
 
     def test_missing_service_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "SERVICE_NAME"):
@@ -82,6 +92,36 @@ class TestServiceConfig(unittest.TestCase):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "LOG_LEVEL": "LOUD"})
         with self.assertRaises(ValueError):
             ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PORT": "not-an-int"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "not-a-float"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "0"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "LIVE_METRICS_INTERVAL_S": "-1"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "steve"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_PATH_PREFIX": "/steve/"})
+        with self.assertRaises(ValueError):
+            ServiceConfig.from_env({"SERVICE_NAME": "ok", "METRICS_STANDALONE": "maybe"})
+
+    def test_from_env_boolean_and_prefix_variants(self) -> None:
+        for raw in ("1", "true", "yes", "on", "TRUE"):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "standalone", "METRICS_STANDALONE": raw})
+            self.assertTrue(cfg.metrics_standalone, msg=raw)
+        for raw in ("0", "false", "no", "off", "FALSE"):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "standalone", "METRICS_STANDALONE": raw})
+            self.assertFalse(cfg.metrics_standalone, msg=raw)
+
+        cfg = ServiceConfig.from_env(
+            {"SERVICE_NAME": "prefixed", "METRICS_PATH_PREFIX": " /steve/v1 "}
+        )
+        self.assertEqual(cfg.metrics_path_prefix, "/steve/v1")
+        for raw in ("/", "   "):
+            cfg = ServiceConfig.from_env({"SERVICE_NAME": "rooted", "METRICS_PATH_PREFIX": raw})
+            self.assertEqual(cfg.metrics_path_prefix, "")
+        direct = ServiceConfig(service_name="direct", metrics_path_prefix="/")
+        self.assertEqual(direct.metrics_path_prefix, "")
 
 
 class TestJsonLogging(unittest.TestCase):
@@ -187,6 +227,14 @@ class TestAdapterConfig(unittest.TestCase):
             self.assertEqual(len(dlq.records), 1)
             self.assertEqual(fake_bus.published, [])
 
+            await service._handle_line("   ")
+            self.assertEqual(len(dlq.records), 1)
+            await service._handle_line("[]")
+            self.assertEqual(len(dlq.records), 2)
+            self.assertEqual(dlq.records[1].error_type, "ValueError")
+            self.assertIn("JSON object", dlq.records[1].error)
+            self.assertEqual(fake_bus.published, [])
+
             valid = json.dumps(
                 {
                     "person_id": "p1",
@@ -198,6 +246,15 @@ class TestAdapterConfig(unittest.TestCase):
             await service._handle_line(valid)
             self.assertEqual(len(fake_bus.published), 1)
             self.assertIsInstance(fake_bus.published[0], PersonEntered)
+            parse_count = service.metrics.registry.get_sample_value(
+                "steve_stage_latency_seconds_count",
+                {
+                    "service": "adapter-test",
+                    "stage": "adapter.parse",
+                    "event_type": "vision.person_entered",
+                },
+            )
+            self.assertEqual(parse_count, 3.0)
 
         asyncio.run(scenario())
 

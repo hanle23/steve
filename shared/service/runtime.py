@@ -22,9 +22,10 @@ from shared.events.deadletter import (
     InMemoryDeadLetterQueue,
 )
 from shared.events.types.system import SystemHeartbeat
+from shared.observability import StageTimer
 from shared.service.config import ServiceConfig
 from shared.service.logging import configure_logging
-from shared.service.metrics import MetricsServer, ServiceMetrics
+from shared.service.metrics import MetricsEndpoints, MetricsServer, ServiceMetrics
 
 T = TypeVar("T")
 
@@ -50,8 +51,18 @@ class ServiceRuntime:
         else:
             self.dlq = InMemoryDeadLetterQueue()
         self.metrics = metrics or ServiceMetrics(config.service_name)
+        self.timing = StageTimer(config.service_name, self.metrics, self.logger)
+        self.metrics_endpoints = MetricsEndpoints(
+            self.metrics.registry,
+            snapshot_provider=self.metrics.snapshot,
+            stream_interval_s=config.live_metrics_interval_s,
+            path_prefix=config.metrics_path_prefix,
+        )
         self.metrics_server = MetricsServer(
-            config.metrics_host, config.metrics_port, self.metrics.registry
+            config.metrics_host,
+            config.metrics_port,
+            self.metrics.registry,
+            endpoints=self.metrics_endpoints,
         )
         self.bus: Bus = bus or NatsBus(
             config.nats_url,
@@ -61,6 +72,7 @@ class ServiceRuntime:
             logger=logging.getLogger("steve.bus"),
             on_invalid=self.metrics.record_invalid,
             name=config.service_name,
+            stage_timer=self.timing,
         )
         self._shutdown_event = asyncio.Event()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -109,13 +121,23 @@ class ServiceRuntime:
         confidence: float | None = None,
     ) -> dict[str, Any]:
         """Publish a registered payload model with standard envelope metadata."""
-        event = await self.bus.publish(
-            model,
-            source=self.config.service_name,
-            provenance=provenance,
-            correlation_id=correlation_id,
-            confidence=confidence,
-        )
+        event_type = DEFAULT_REGISTRY.event_type_for_model(type(model))
+        publish_fields: dict[str, Any] = {"event_type": event_type}
+        with self.timing.stage(
+            "bus.publish",
+            event_type=event_type,
+            fields=publish_fields,
+        ):
+            event = await self.bus.publish(
+                model,
+                source=self.config.service_name,
+                provenance=provenance,
+                correlation_id=correlation_id,
+                confidence=confidence,
+            )
+            publish_fields["event_type"] = str(event.get("type", event_type or ""))
+            publish_fields["event_id"] = event.get("id")
+            publish_fields["correlation_id"] = event.get("correlation_id")
         event_type = str(event.get("type", ""))
         self.metrics.record_published(event_type)
         return event
@@ -131,9 +153,18 @@ class ServiceRuntime:
 
         async def _wrapped(envelope: Envelope, payload: BaseModel) -> None:
             self.metrics.record_received(envelope.type)
-            result = handler(envelope, payload)
-            if inspect.isawaitable(result):
-                await result
+            e2e_seconds = self.timing.record_e2e(envelope.type, envelope.ts_ns)
+            handler_fields = {"e2e_ms": round(e2e_seconds * 1000.0, 3)}
+            with self.timing.stage(
+                "handler",
+                event_type=envelope.type,
+                event_id=envelope.id,
+                correlation_id=envelope.correlation_id,
+                fields=handler_fields,
+            ):
+                result = handler(envelope, payload)
+                if inspect.isawaitable(result):
+                    await result
 
         return await self.bus.subscribe(pattern, _wrapped, queue=queue)
 
@@ -223,7 +254,8 @@ class ServiceRuntime:
         self._started_monotonic = time.monotonic()
         self._started_wall = time.time()
         self.metrics.mark_started()
-        self.metrics_server.start()
+        if self.config.metrics_standalone:
+            self.metrics_server.start()
         try:
             await self.bus.connect()
             await self.setup()

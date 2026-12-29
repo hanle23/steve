@@ -37,7 +37,10 @@ Configuration comes only from environment variables:
 | `BUS_SUBJECT_PREFIX` | Subject namespace | `steve` |
 | `LOG_LEVEL` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` | `INFO` |
 | `METRICS_HOST` | Metrics bind address | `127.0.0.1` |
-| `METRICS_PORT` | Metrics HTTP port | `9100` |
+| `METRICS_PORT` | Standalone metrics HTTP port | `9100` |
+| `METRICS_PATH_PREFIX` | Optional route prefix, e.g. `/steve` | empty (root) |
+| `METRICS_STANDALONE` | Start a dedicated metrics HTTP listener | `true` |
+| `LIVE_METRICS_INTERVAL_S` | Live metrics SSE snapshot period | `1` |
 | `HEARTBEAT_INTERVAL_S` | Heartbeat period | `5` |
 | `SHUTDOWN_TIMEOUT_S` | Graceful shutdown budget | `10` |
 | `DLQ_PATH` | Optional JSONL dead-letter file | in memory |
@@ -60,12 +63,76 @@ Logs are structured JSON lines on stdout. Each line includes at least
 
 ## Metrics
 
-Each service exposes Prometheus metrics at `GET /metrics` on
-`METRICS_HOST:METRICS_PORT` (and `GET /healthz` for liveness). Standard
-metrics include `steve_service_up`, `steve_service_start_time_seconds`,
-`steve_service_heartbeats_total`, `steve_service_events_published_total`,
-`steve_service_events_received_total`, `steve_service_events_invalid_total`,
-and `steve_service_child_restarts_total`.
+Each service exposes live metrics over HTTP in both Prometheus and stack-neutral
+formats. Paths are relative to `METRICS_PATH_PREFIX` (empty by default):
+
+- `GET /metrics` — Prometheus exposition format.
+- `GET /metrics.json` — JSON snapshot of current metrics. Top-level fields are
+  `schema_version` (`1`), `service`, `timestamp`, `timestamp_ns`, and
+  `metrics`. `metrics` maps each metric family name to
+  `{type, help, samples}`. Gauge and counter samples are
+  `{labels, value}`; histogram samples are
+  `{labels, count, sum, buckets: [{le, count}]}` where the final bucket uses
+  `le: "+Inf"`; summary samples are
+  `{labels, count, sum, quantiles: [{quantile, value}]}`.
+- `GET /metrics/stream` — Server-Sent Events stream. Each event is
+  `event: metrics` with the same JSON snapshot in its `data:` line. The
+  current snapshot is sent immediately and then every
+  `LIVE_METRICS_INTERVAL_S` seconds.
+- `GET /healthz` — liveness check (`ok`).
+
+When `METRICS_STANDALONE=true` (default), the runtime serves these endpoints on
+`METRICS_HOST:METRICS_PORT`. A service that already has its own HTTP server or
+URL should set `METRICS_STANDALONE=false` and mount `runtime.metrics_endpoints`
+on that existing listener instead of taking another port:
+
+- choose a route namespace with `METRICS_PATH_PREFIX` (for example `/steve`)
+- use `endpoints.prometheus_path`, `endpoints.snapshot_path`,
+  `endpoints.stream_path`, and `endpoints.health_path` as the routes
+- render bodies with `endpoints.render_prometheus()`,
+  `endpoints.render_snapshot()`, `endpoints.render_health()`, or stream
+  `endpoints.stream_chunks(stop_event)`
+
+This keeps metrics on the service's main URL/port and avoids collisions with
+routes such as an LLM server's own endpoints.
+
+Any monitoring stack or dashboard can poll `/metrics.json` or subscribe to
+`/metrics/stream` without depending on Prometheus or Grafana. The optional
+Prometheus/Grafana configuration remains available under
+`deploy/monitoring/`.
+
+Standard metrics include `steve_service_up`,
+`steve_service_start_time_seconds`, `steve_service_heartbeats_total`,
+`steve_service_events_published_total`,
+`steve_service_events_received_total`,
+`steve_service_events_invalid_total`,
+`steve_service_child_restarts_total`, `steve_stage_latency_seconds`, and
+`steve_event_e2e_latency_seconds`.
+
+## Latency instrumentation
+
+The runtime records two Prometheus histograms:
+
+- `steve_stage_latency_seconds{service,stage,event_type}` — duration of a
+  named stage within a service. Built-in stages are `bus.decode` (message
+  validation/decoding), `handler` (subscriber callback), `bus.publish`
+  (event encode + publish), and `adapter.parse` (wrapped-binary output
+  parsing). Services can add stages using `shared.observability.StageTimer`.
+- `steve_event_e2e_latency_seconds{service,event_type}` — time from the
+  event envelope's producer timestamp (`ts_ns`) to consumer handler entry.
+
+Every stage emits a structured JSON log entry with `stage`,
+`stage_started_at_ns`, `duration_ms`, and `event_type`; event-scoped stages
+also carry `event_id` and `correlation_id`, and failures include
+`error_type`.
+
+Durations use `time.monotonic_ns()` inside each process, so they are not
+affected by wall-clock adjustments. End-to-end and cross-service comparisons
+use wall-clock timestamps; synchronize clocks across nodes (for example with
+`chrony`) before comparing timestamps from different machines. Services
+export the same latency metrics through `/metrics`, `/metrics.json`, and
+`/metrics/stream`; optional Prometheus scrape and Grafana dashboard assets
+live under `deploy/monitoring/`.
 
 ## Shutdown
 
@@ -93,5 +160,7 @@ uv run python scripts/check_service_contract.py \
   -- python -m services.example_python
 ```
 
-It verifies startup, heartbeat/schema validity, expected events, metrics,
-malformed-input resilience, JSON logs, and clean SIGTERM shutdown.
+It verifies startup, heartbeat/schema validity, expected events, Prometheus
+and JSON/SSE metrics, malformed-input resilience, JSON logs, and clean
+SIGTERM shutdown. Pass `--metrics-path-prefix` when the service uses a
+non-empty `METRICS_PATH_PREFIX`.

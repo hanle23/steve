@@ -136,6 +136,20 @@ class TestServiceConformance(unittest.TestCase):
             "services.example_python",
         )
 
+    def test_dummy_python_service_passes_contract_with_path_prefix(self) -> None:
+        self._run_contract(
+            "--service-name",
+            "example-python",
+            "--metrics-path-prefix",
+            "/steve",
+            "--probe-subject",
+            "vision.person_entered",
+            "--",
+            sys.executable,
+            "-m",
+            "services.example_python",
+        )
+
     def test_wrapped_binary_service_passes_contract(self) -> None:
         adapter_command = json.dumps([sys.executable, "-m", "services.example_binary.emitter"])
         self._run_contract(

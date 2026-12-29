@@ -25,6 +25,7 @@ class ExamplePythonService(ServiceRuntime):
             extra={
                 "fields": {
                     "event_id": envelope.id,
+                    "correlation_id": envelope.correlation_id,
                     "source": envelope.source,
                     "zone": zone,
                 }
